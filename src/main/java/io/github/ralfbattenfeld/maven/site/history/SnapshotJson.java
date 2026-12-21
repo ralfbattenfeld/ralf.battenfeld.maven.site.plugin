@@ -4,8 +4,10 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import io.github.ralfbattenfeld.maven.site.model.Severity;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
@@ -18,13 +20,19 @@ import io.github.ralfbattenfeld.maven.site.model.Tool;
  * <pre>
  * [
  *   {"timestamp":"2026-12-20T11:00:00Z","version":"1.2.0","release":true,"modules":3,
+ *    "project":"org.apache:commons-compress","reported":["PMD","SPOTBUGS","CPD"],
  *    "tools":{"SPOTBUGS":{"total":583,"severities":{"HIGH":1,"MEDIUM":582}}}}
  * ]
  * </pre>
  *
  * <p>Tools without findings are omitted, and missing tools are read back as
- * zero, which keeps the file small. Each snapshot is written on a single line
- * so that diffs of the committed history file stay readable.</p>
+ * zero, which keeps the file small. The optional {@code project} and
+ * {@code reported} fields are written only when known — history files of
+ * older versions omit them and keep working (their snapshots simply claim no
+ * project and every tool).</p>
+ *
+ * <p>Each snapshot is written on a single line so that diffs of the committed
+ * history file stay readable.</p>
  */
 public final class SnapshotJson {
 
@@ -78,6 +86,21 @@ public final class SnapshotJson {
         json.append(",\"version\":").append(quote(snapshot.getVersion()));
         json.append(",\"release\":").append(snapshot.isRelease());
         json.append(",\"modules\":").append(snapshot.getModulesScanned());
+        if (snapshot.getProject() != null) {
+            json.append(",\"project\":").append(quote(snapshot.getProject()));
+        }
+        if (snapshot.getReportedTools() != null) {
+            json.append(",\"reported\":[");
+            boolean first = true;
+            for (Tool tool : snapshot.getReportedTools()) {
+                if (!first) {
+                    json.append(',');
+                }
+                first = false;
+                json.append(quote(tool.name()));
+            }
+            json.append(']');
+        }
         json.append(",\"tools\":{");
         boolean first = true;
         for (Map.Entry<Tool, Snapshot.ToolStats> entry : snapshot.getTools().entrySet()) {
@@ -128,11 +151,30 @@ public final class SnapshotJson {
         Object release = object.get("release");
         Object modules = object.get("modules");
         Map<Tool, Snapshot.ToolStats> tools = toToolStats(object.get("tools"));
+        Object project = object.get("project");
+        Set<Tool> reported = toReportedTools(object.get("reported"));
         return new Snapshot(instant,
                 version instanceof String versionText ? versionText : null,
                 release instanceof Boolean releaseFlag && releaseFlag,
                 modules instanceof Number modulesNumber ? modulesNumber.intValue() : 0,
-                tools);
+                tools,
+                project instanceof String projectText ? projectText : null,
+                reported);
+    }
+
+    private static Set<Tool> toReportedTools(Object reportedValue) {
+        if (!(reportedValue instanceof List<?> array)) {
+            return null;
+        }
+        Set<Tool> tools = EnumSet.noneOf(Tool.class);
+        for (Object item : array) {
+            try {
+                tools.add(Tool.valueOf(String.valueOf(item)));
+            } catch (IllegalArgumentException e) {
+                // Unknown tool names from older or newer versions are ignored.
+            }
+        }
+        return tools;
     }
 
     private static Map<Tool, Snapshot.ToolStats> toToolStats(Object toolsValue) {

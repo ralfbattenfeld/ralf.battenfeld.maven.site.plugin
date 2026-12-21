@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.github.ralfbattenfeld.maven.site.model.Finding;
+import io.github.ralfbattenfeld.maven.site.model.ProjectDetails;
 import io.github.ralfbattenfeld.maven.site.model.Severity;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
 import io.github.ralfbattenfeld.maven.site.model.Tool;
@@ -85,18 +86,18 @@ class ModernSiteRendererTest {
                 history);
         String html = Files.readString(rendered.toPath());
 
-        // The trend section with the snapshot scope selector is present.
-        assertTrue(html.contains("id=\"trends\""));
+        // The trend view with the snapshot scope selector is present.
+        assertTrue(html.contains("id=\"view-trends\""));
         assertTrue(html.contains("data-scope=\"all\""));
         assertTrue(html.contains("data-scope=\"releases\""));
         assertTrue(html.contains("id=\"chart-tools\""));
         assertTrue(html.contains("id=\"chart-severity\""));
 
-        // The trend section is a collapsed accordion, like the tool sections.
-        assertTrue(html.contains("<details class=\"tool trends\" id=\"trends\">"));
-        assertTrue(html.contains("<summary><span class=\"chevron\">&#9656;</span>Findings trend"));
-        assertFalse(html.contains("<details class=\"tool trends\" id=\"trends\" open>"),
-                "the trend section must be collapsed by default");
+        // The trend is its own view, selected via the sidebar menu; only the
+        // Overview view is active on load.
+        assertTrue(html.contains("<section class=\"view\" id=\"view-trends\">"));
+        assertTrue(html.contains("<section class=\"view active\" id=\"view-overview\">"));
+        assertTrue(html.contains("href=\"#view-trends\""), "the sidebar must link to the trend view");
 
         // The snapshots are embedded as JSON for the inline SVG chart script.
         assertTrue(html.contains("id=\"findings-history\""));
@@ -106,6 +107,13 @@ class ModernSiteRendererTest {
 
         // Sparkline slots are rendered on every tool card.
         assertTrue(html.contains("data-spark=\"PMD\""));
+
+        // Tools a snapshot did not report chart as null (a gap in the line)
+        // instead of dipping to zero — the fake "all findings fixed" dip.
+        assertTrue(html.contains("function reported(s,tool)"));
+        assertTrue(html.contains("function measured(v)"), "unmeasured points must be recognized");
+        assertTrue(html.contains("return any?sum:null;"),
+                "a severity total without any measured tool must stay unmeasured");
     }
 
     @Test
@@ -118,24 +126,94 @@ class ModernSiteRendererTest {
     }
 
     @Test
-    void rendersCollapsibleToolSections() throws Exception {
+    void rendersSidebarNavigationAndViews() throws Exception {
         ToolFindings spotbugs = new ToolFindings(Tool.SPOTBUGS);
         spotbugs.add(new Finding(Tool.SPOTBUGS, "mod-a", "A.java", 42, 1, "EI_EXPOSE_REP",
                 "May expose internal representation", Severity.HIGH));
         List<ToolFindings> tools = List.of(spotbugs, new ToolFindings(Tool.PMD));
 
-        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Accordion", tools);
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Shell", tools);
         String html = Files.readString(rendered.toPath());
 
-        // Every tool is a collapsed <details> element with a clickable header.
-        assertTrue(html.contains("<details class=\"tool\" id=\"tool-spotbugs\">"));
-        assertTrue(html.contains("<summary><span class=\"chevron\">&#9656;</span>SpotBugs"));
-        assertTrue(html.contains("<summary><span class=\"chevron\">&#9656;</span>PMD"));
-        assertFalse(html.contains(" open>"), "sections must be collapsed by default");
+        // Each tool is one view in the main part, addressed by the sidebar.
+        assertTrue(html.contains("<section class=\"view tool-view\" id=\"view-tool-spotbugs\">"));
+        assertTrue(html.contains("<section class=\"view tool-view\" id=\"view-tool-pmd\">"));
+        assertTrue(html.contains("href=\"#view-tool-spotbugs\" data-view=\"view-tool-spotbugs\""));
+        assertTrue(html.contains("href=\"#view-tool-pmd\" data-view=\"view-tool-pmd\""));
 
-        // The card anchor links still target the collapsible sections.
+        // Exactly one view (the Overview) is active on load.
+        assertTrue(html.contains("<section class=\"view active\" id=\"view-overview\">"));
+        assertEquals(1, countOccurrences(html, "view active"), "exactly one view must be active on load");
+
+        // The legacy card anchors still route through the hash router.
         assertTrue(html.contains("href=\"#tool-spotbugs\""));
-        assertTrue(html.contains("hashchange"), "anchor navigation must expand the section");
+        assertTrue(html.contains("function showView(id,pushHash)"));
+        assertTrue(html.contains("hashchange"), "deep links must switch views");
+
+        // The accordion wrappers are gone: the sidebar menu replaces them.
+        assertFalse(html.contains("<details"), "the sidebar menu replaces the accordions");
+    }
+
+    @Test
+    void rendersCollapsibleSidebarGroups() throws Exception {
+        ToolFindings spotbugs = new ToolFindings(Tool.SPOTBUGS);
+        spotbugs.add(new Finding(Tool.SPOTBUGS, "mod-a", "A.java", 42, 1, "EI_EXPOSE_REP",
+                "May expose internal representation", Severity.HIGH));
+
+        ProjectDetails details = new ProjectDetails(List.of("mod-a"), List.of(), List.of(), List.of(), null, null,
+                null, List.of(), null);
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Groups",
+                List.of(spotbugs, new ToolFindings(Tool.PMD)), List.of(), details);
+        String html = Files.readString(rendered.toPath());
+
+        // Both groups exist as collapsible containers, collapsed by default.
+        assertTrue(html.contains("<li class=\"nav-group collapsed\" id=\"nav-group-details\">"));
+        assertTrue(html.contains("<li class=\"nav-group collapsed\" id=\"nav-group-tools\">"));
+        assertEquals(2, countOccurrences(html, "nav-group collapsed"),
+                "both groups must start collapsed");
+
+        // Each group header is a toggle button referencing its child list.
+        assertTrue(html.contains("class=\"nav-toggle\" aria-expanded=\"false\" aria-controls=\"nav-details-list\""));
+        assertTrue(html.contains("class=\"nav-toggle\" aria-expanded=\"false\" aria-controls=\"nav-tools-list\""));
+        assertTrue(html.contains("id=\"nav-details-list\""));
+        assertTrue(html.contains("id=\"nav-tools-list\""));
+
+        // The collapsed child list is hidden by CSS ...
+        assertTrue(html.contains(".side-nav .nav-group.collapsed .nav-group-list{display:none}"));
+
+        // ... and the router re-opens the group of the active view, so deep
+        // links and search jumps always reveal the selected entry.
+        assertTrue(html.contains("function openGroupOf(link)"));
+        assertTrue(html.contains("openGroupOf(a)"), "showView must expand the group of the active link");
+
+        // On phones the groups dissolve into the chip bar: every entry stays
+        // visible regardless of the collapse state.
+        assertTrue(html.contains(".side-nav .nav-group.collapsed .nav-group-list{display:contents}"));
+    }
+
+    @Test
+    void rendersAppearanceFlavors() throws Exception {
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Themes",
+                List.of(new ToolFindings(Tool.PMD)));
+        String html = Files.readString(rendered.toPath());
+
+        // The header carries the appearance selector with all four flavors.
+        assertTrue(html.contains("id=\"theme-select\""));
+        assertTrue(html.contains("<option value=\"light\">Light</option>"));
+        assertTrue(html.contains("<option value=\"dark\">Dark</option>"));
+        assertTrue(html.contains("<option value=\"darcula-dark\">Darcula dark</option>"));
+        assertTrue(html.contains("<option value=\"darcula-light\">Darcula light</option>"));
+
+        // Each dark flavor defines its own palette on the root element.
+        assertTrue(html.contains(":root[data-theme=dark]"));
+        assertTrue(html.contains(":root[data-theme=darcula-dark]"));
+        assertTrue(html.contains(":root[data-theme=darcula-light]"));
+        assertTrue(html.contains("@media (prefers-color-scheme:dark)"),
+                "visitors without a stored choice must follow the system preference");
+
+        // The boot script applies the stored flavor before the first paint.
+        assertTrue(html.contains("maven-site-collector-theme"));
+        assertTrue(html.contains("document.documentElement.setAttribute('data-theme',theme)"));
     }
 
     @Test
@@ -220,6 +298,12 @@ class ModernSiteRendererTest {
         assertTrue(html.contains("flex-wrap:wrap"),
                 "filter controls must be allowed to wrap on small screens");
 
+        // The sidebar collapses into a horizontally scrolling chip bar.
+        assertTrue(html.contains(".side-nav ul{flex-direction:row"),
+                "the sidebar must become a chip bar on small screens");
+        assertTrue(html.contains("grid-template-areas:'header header'"),
+                "the desktop layout must be a header/nav/main shell grid");
+
         // Trend charts keep a readable minimum size and scroll instead of
         // shrinking their axis labels on narrow screens.
         assertTrue(html.contains(".chart{overflow-x:auto}"));
@@ -238,6 +322,98 @@ class ModernSiteRendererTest {
         // not, otherwise makePager would find controls that do not exist.
         assertEquals(1, countOccurrences(html, "class=\"pager\""));
         assertTrue(html.contains("<p class=\"empty\">No findings reported by SpotBugs.</p>"));
+    }
+
+    @Test
+    void rendersProjectDetailsMenuAndViews() throws Exception {
+        ProjectDetails details = new ProjectDetails(
+                List.of("commons-compress-core", "commons-compress-tools"),
+                List.of(new ProjectDetails.Developer("jdoe", "John Doe", "jdoe@example.com",
+                        "https://example.com/jdoe", "ACME", "Committer", "Europe/Berlin")),
+                List.of(new ProjectDetails.Developer("asmith", "Alice Smith", null, null, null, null, null)),
+                List.of(new ProjectDetails.License("Apache-2.0", "https://www.apache.org/licenses/LICENSE-2.0.txt",
+                        "remote repo", null)),
+                new ProjectDetails.Scm("scm:git:https://git.example.com/repo.git",
+                        "scm:git:git@example.com:repo.git", "HEAD"),
+                new ProjectDetails.IssueManagement("GitHub Issues", "https://github.com/example/repo/issues"),
+                new ProjectDetails.CiManagement("GitHub Actions", "https://github.com/example/repo/actions"),
+                List.of(new ProjectDetails.MailingList("User List", "https://lists.example.com/subscribe",
+                        "https://lists.example.com/unsubscribe", "dev@example.com",
+                        "https://lists.example.com/archives")),
+                new ProjectDetails.DistributionManagement(
+                        List.of(new ProjectDetails.Repository("apache.releases", "Apache Releases",
+                                "https://repository.example.com/releases")),
+                        List.of(new ProjectDetails.Repository("apache.snapshots", "Apache Snapshots",
+                                "https://repository.example.com/snapshots")),
+                        "https://example.com/site"));
+
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Details",
+                List.of(new ToolFindings(Tool.PMD)), List.of(), details);
+        String html = Files.readString(rendered.toPath());
+
+        // The sidebar carries a "Project details" collapsible group with all
+        // eight entries.
+        assertTrue(html.contains("id=\"nav-group-details\""));
+        assertTrue(html.contains("aria-controls=\"nav-details-list\">Project details"));
+        for (String viewId : List.of("view-modules", "view-team", "view-licenses", "view-scm", "view-issues",
+                "view-ci", "view-mailing-lists", "view-distribution")) {
+            assertTrue(html.contains("data-view=\"" + viewId + "\""), "menu entry for " + viewId);
+            assertTrue(html.contains("href=\"#" + viewId + "\""), "menu anchor must link to #" + viewId);
+            assertTrue(html.contains("id=\"" + viewId + "\""), "view section for " + viewId);
+        }
+
+        // Modules are rendered as a chip list with a count badge.
+        assertTrue(html.contains("<code>commons-compress-core</code>"));
+        assertTrue(html.contains("<code>commons-compress-tools</code>"));
+
+        // Team: developers and contributors tables with mailto links.
+        assertTrue(html.contains("John Doe"));
+        assertTrue(html.contains("mailto:jdoe@example.com"));
+        assertTrue(html.contains(">Developers</h3>"));
+        assertTrue(html.contains(">Contributors</h3>"));
+
+        // Licenses link to their URL.
+        assertTrue(html.contains("https://www.apache.org/licenses/LICENSE-2.0.txt"));
+
+        // SCM shows the connection plus a derived, copy-pasteable checkout command.
+        assertTrue(html.contains("git clone https://git.example.com/repo.git"));
+        assertTrue(html.contains("class=\"snippet\""));
+        assertTrue(html.contains("scm:git:git@example.com:repo.git"));
+
+        // Issue/CI management show system and URL.
+        assertTrue(html.contains("GitHub Issues"));
+        assertTrue(html.contains("https://github.com/example/repo/issues"));
+        assertTrue(html.contains("https://github.com/example/repo/actions"));
+
+        // Mailing lists and distribution management render links.
+        assertTrue(html.contains("dev@example.com"));
+        assertTrue(html.contains("https://repository.example.com/releases"));
+        assertTrue(html.contains("https://repository.example.com/snapshots"));
+        assertTrue(html.contains("https://example.com/site"));
+
+        // The empty-state hint must not appear when the data is present.
+        assertFalse(html.contains("Not defined in the root POM."));
+    }
+
+    @Test
+    void rendersProjectDetailsEmptyStatesAndOmitsMenuWithoutDetails() throws Exception {
+        // Without details (older call style) the menu group is not rendered.
+        File noDetails = new ModernSiteRenderer().render(tempDir.resolve("a").toFile(), "index", "NoDetails",
+                List.of(new ToolFindings(Tool.PMD)));
+        String htmlNoDetails = Files.readString(noDetails.toPath());
+        assertFalse(htmlNoDetails.contains("id=\"nav-group-details\""));
+        assertFalse(htmlNoDetails.contains("id=\"view-modules\""));
+
+        // With an empty model every section stays in the menu but shows the
+        // empty hint instead of hiding.
+        ProjectDetails empty = new ProjectDetails(List.of(), List.of(), List.of(), List.of(), null, null, null,
+                List.of(), null);
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("b").toFile(), "index", "Empty",
+                List.of(new ToolFindings(Tool.PMD)), List.of(), empty);
+        String html = Files.readString(rendered.toPath());
+        assertTrue(html.contains("id=\"view-modules\""));
+        assertTrue(html.contains("id=\"view-distribution\""));
+        assertEquals(8, countOccurrences(html, "Not defined in the root POM."));
     }
 
     private static int countOccurrences(String text, String needle) {

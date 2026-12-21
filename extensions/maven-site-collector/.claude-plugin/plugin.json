@@ -1,0 +1,14 @@
+{
+  "name": "maven-site-collector",
+  "displayName": "Maven Site Collector",
+  "version": "0.1.0",
+  "description": "Development skill for the maven-site-collector-plugin: understand the findings-collector architecture and add support for a new quality tool (report parser + unit test + dashboard entry) following the plugin's established pattern.",
+  "author": {
+    "name": "Ralf Battenfeld",
+    "email": "ralf.battenfeld@bluewin.ch"
+  },
+  "homepage": "https://github.com/ralfbattenfeld/ralf.battenfeld.maven.site.plugin",
+  "repository": "https://github.com/ralfbattenfeld/ralf.battenfeld.maven.site.plugin",
+  "license": "Apache-2.0",
+  "keywords": ["maven", "maven-plugin", "site", "static-analysis", "quality-dashboard", "pmd", "spotbugs", "checkstyle"]
+}

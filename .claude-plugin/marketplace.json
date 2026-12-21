@@ -1,0 +1,15 @@
+{
+  "name": "ralf-battenfeld-maven-site-plugin",
+  "owner": {
+    "name": "Ralf Battenfeld",
+    "url": "https://github.com/ralfbattenfeld"
+  },
+  "plugins": [
+    {
+      "name": "maven-site-collector",
+      "displayName": "Maven Site Collector",
+      "description": "Develop the maven-site-collector-plugin: the maven-site-collector skill (architecture, the report-parser pattern, dashboard and history conventions) plus the /add-report-parser command that adds support for a new quality tool end to end.",
+      "source": "./extensions/maven-site-collector"
+    }
+  ]
+}

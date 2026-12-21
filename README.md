@@ -85,18 +85,55 @@ when written via `-Dversions.outputFile`).
 The result is written to the project's reporting output directory (default `target/site`)
 as `index.html`.
 
+The page is an **app shell**: a full-width header (title, description, severity badges,
+search and severity filters), a **left menu** (Overview, Findings trend and collapsible
+**Project details** and **Tools** groups with one entry per tool/details section and its
+findings count) and a **main part** that shows only the menu entry currently selected.
+Each entry is a real anchor (`#view-<tool>`), so deep links and browser history keep
+working; the legacy `#tool-<name>` anchors still route correctly. Both menu groups start
+collapsed and expand only when their header is clicked — opening a view directly (deep
+link, summary card or search jump) re-opens the group containing it automatically.
+
 The page is **responsive**: it declares a mobile viewport, adapts its layout below a
-700px breakpoint (stacked cards, wrapping controls, tighter tables) and keeps the trend
-charts readable on phones by scrolling them horizontally instead of shrinking them.
+700px breakpoint (the menu becomes a horizontally scrolling chip bar under the header,
+cards stack, controls wrap, tables tighten) and keeps the trend charts readable on phones
+by scrolling them horizontally instead of shrinking them.
+
+### Project details
+
+The left menu also carries a collapsible **Project details** group (collapsed by default,
+expanded by clicking its header) with entries extracted directly from the root POM:
+
+- **Modules** — the sub-modules declared in the root POM.
+- **Team** — developers and contributors (name, id, email, organization, roles, timezone).
+- **Licenses** — the project's licenses with links.
+- **SCM** — connection and developer-connection URLs, the tag, and a copy-pasteable
+  checkout command derived from a `scm:git:` / `scm:svn:` connection.
+- **Issue management** — bug tracker system and URL.
+- **CI management** — continuous-integration system and URL.
+- **Mailing lists** — subscribe, post, unsubscribe and archive links.
+- **Distribution management** — release/snapshot deployment repositories and the site
+  deployment URL.
+
+Sections the root POM does not define stay in the menu but show a short
+"not defined" hint, so the menu is stable across projects.
+
+### Appearance flavors
+
+The **Appearance** selector in the header switches between four flavors — **Light**,
+**Dark**, **Darcula dark** and **Darcula light** (IntelliJ-inspired palettes). The choice
+is stored in the browser's `localStorage` and applied before the first paint; visitors
+without a stored choice follow the operating system's dark/light preference. All flavors
+are pure CSS variable palettes — the page stays fully self-contained.
 
 ### Browsing the findings
 
 The dashboard keeps large result sets readable without any server-side behaviour:
 
-- **Collapsible sections (accordion):** each tool's findings table sits behind a
-  clickable header (`<details>`/`<summary>`) and is collapsed by default — click the
-  tool name to expand it. Clicking a summary card at the top jumps to — and opens —
-  that tool's section.
+- **Menu-driven views:** the left menu selects what the main part shows — an **Overview**
+  with one summary card per tool (severity breakdown and sparkline), the **Findings
+  trend** charts, and one view per tool with its findings table. Clicking a summary card
+  opens that tool's view.
 - **Paging:** every findings table is paginated with a selectable page size of
   **10** (default), **50**, **100** or **All**, with previous/next buttons and a
   "Showing x–y of z" indicator.
@@ -167,7 +204,9 @@ All parameters are optional; the defaults match the tools' own output.
 | `taglistFileName`      | `taglist/taglist.xml`            | taglist report file name, relative to the build dir.    |
 | `versionsFileName`     | `versions.txt`                   | Versions update list (read only if it exists).          |
 | `historyFile`          | `.mvn/findings-history.json`     | Findings history file, relative to the project root.    |
-| `historyRetention`     | `200`                            | Max snapshots kept in the history file (≤ 0 keeps all). |
+| `historyRetention`     | `200`                            | Max recent snapshots kept (≤ 0 keeps all); release snapshots are always kept too. |
+| `historyMode`          | `append`                         | How the build writes into the history: `append`, `release-only`, `read-only` or `off` (see below). |
+| `historyMaxDeltaPercent` | `0` (disabled)                 | Warn when the findings total changes by more than this percent versus the newest stored snapshot. |
 
 Example with custom file names:
 
@@ -180,15 +219,16 @@ Example with custom file names:
 
 ## Findings history and trends
 
-Every `collect` run appends one **snapshot** (timestamp, project version, release flag,
-modules scanned, and the per-tool totals with their severity breakdown) to a JSON history
-file — by default `.mvn/findings-history.json` in the project root. The file deliberately
-lives **outside** `target/`, so it survives `mvn clean`; **commit it to your repository**
-to share the trend data across the whole team and CI. Only the most recent
-`historyRetention` snapshots (default 200) are kept.
+Every `collect` run merges one **snapshot** (timestamp, project coordinates, project
+version, release flag, modules scanned, the tools that actually reported, and the
+per-tool totals with their severity breakdown) into a JSON history file — by default
+`.mvn/findings-history.json` in the project root. The file deliberately lives **outside**
+`target/`, so it survives `mvn clean`; **commit it to your repository** to share the trend
+data across the whole team and CI — ideally in its own commit, so every trend change is a
+reviewable diff.
 
-The **Findings trend** section is itself a collapsible accordion, consistent with the tool
-sections: it is collapsed by default and only reveals the charts when its header is clicked.
+The trend charts live in their own view, selected via the **Findings trend** entry in the
+left menu.
 
 The dashboard embeds the history and draws the trend charts itself with hand-rolled inline
 SVG — no chart library, no network access, the page stays fully self-contained:
@@ -200,6 +240,51 @@ SVG — no chart library, no network access, the page stays fully self-contained
 A selector above the charts switches between **All builds** and **Releases & tags**: a
 snapshot counts as a release when its project version is not a `-SNAPSHOT`, which covers
 release builds and builds of tagged commits.
+
+### Controlling the history merge
+
+A snapshot is only merged into the history after a set of checks, so the trend cannot be
+polluted by repeated runs, foreign projects or broken data:
+
+- **Dedup:** a run that repeats the newest stored snapshot (same timestamp, version and
+  per-tool results — e.g. two `collect` executions in one build) does not add a second
+  point.
+- **Scope:** each snapshot records its `groupId:artifactId`. A history file that belongs
+  to a different project is left untouched instead of merging two trends into one line.
+- **Invariants:** a snapshot whose severity breakdown does not sum up to its total, or
+  with negative counts, is dropped with a warning and never written.
+- **Ordering:** snapshots are inserted in timestamp order, so an out-of-order clock or a
+  cherry-picked branch lands at its chronological position.
+- **Honest partial builds:** the snapshot records which tools actually produced a report
+  file. The trend charts draw a **gap** for a tool that did not run instead of dipping to
+  zero (the fake "all findings fixed" drop).
+- **Delta guard:** with `historyMaxDeltaPercent` greater than zero, the collector warns
+  when the findings total changes by more than the configured percentage versus the
+  newest stored snapshot — the classic sign of a broken parser or a partial build. The
+  merge still happens; the warning tells you to verify before committing.
+
+Retention keeps the most recent `historyRetention` snapshots **plus all release
+snapshots** — release builds are the expensive-to-recreate data points and are never
+trimmed away.
+
+The `historyMode` parameter controls the merge as a human valve:
+
+| Mode           | Behavior                                                                  |
+|----------------|---------------------------------------------------------------------------|
+| `append`       | default — merge the snapshot after the checks above.                      |
+| `release-only` | only append snapshots of release builds (non-`-SNAPSHOT` versions), keeping a clean release timeline. |
+| `read-only`    | render the trend charts from the stored snapshots but never modify the file (safe for exploratory runs). |
+| `off`          | skip the history entirely.                                                |
+
+An unknown mode falls back to `append` with a warning.
+
+### Recovery and robustness
+
+The history file is written **atomically** (a temporary file moved into place), so an
+interrupted build cannot leave a half-written file behind. If the file turns out to be
+unreadable, it is moved aside to `findings-history.json.bak` **before** a new history is
+started — the data stays recoverable. To deliberately reset a history, delete the file
+(or the `.bak`); to roll back, restore it from git.
 
 A broken or unwritable history file only produces a build warning — the collector never
 fails the build because of the history.

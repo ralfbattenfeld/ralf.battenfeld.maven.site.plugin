@@ -3,7 +3,9 @@ package io.github.ralfbattenfeld.maven.site.model;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A single persisted measurement of the collected findings — one point of the
@@ -15,6 +17,14 @@ import java.util.Map;
  * snapshot is marked as a {@linkplain #isRelease() release} when its project
  * version is not a {@code -SNAPSHOT}, which covers release builds and builds
  * of tagged commits.</p>
+ *
+ * <p>Besides the counts, a snapshot carries the {@linkplain #getProject()
+ * project coordinates} (for the scope check of the history merge) and the
+ * {@linkplain #getReportedTools() tools that actually produced a report file}
+ * in that build. A tool that ran clean and a tool that never ran are
+ * otherwise indistinguishable — both contribute no findings — and a build in
+ * which SpotBugs was not executed would otherwise look like "all SpotBugs
+ * findings fixed". The trend charts draw a gap for unreported tools.</p>
  */
 public class Snapshot {
 
@@ -23,9 +33,16 @@ public class Snapshot {
     private final boolean release;
     private final int modulesScanned;
     private final Map<Tool, ToolStats> tools;
+    private final String project;
+    private final Set<Tool> reportedTools;
 
     public Snapshot(Instant timestamp, String version, boolean release, int modulesScanned,
             Map<Tool, ToolStats> tools) {
+        this(timestamp, version, release, modulesScanned, tools, null, null);
+    }
+
+    public Snapshot(Instant timestamp, String version, boolean release, int modulesScanned,
+            Map<Tool, ToolStats> tools, String project, Set<Tool> reportedTools) {
         this.timestamp = timestamp;
         this.version = version;
         this.release = release;
@@ -34,6 +51,9 @@ public class Snapshot {
         if (tools != null) {
             this.tools.putAll(tools);
         }
+        this.project = project;
+        this.reportedTools = reportedTools == null ? null
+                : reportedTools.isEmpty() ? EnumSet.noneOf(Tool.class) : EnumSet.copyOf(reportedTools);
     }
 
     public Instant getTimestamp() {
@@ -58,6 +78,36 @@ public class Snapshot {
 
     public Map<Tool, ToolStats> getTools() {
         return Collections.unmodifiableMap(tools);
+    }
+
+    /**
+     * The {@code groupId:artifactId} coordinates of the project the snapshot
+     * was recorded for, or {@code null} when unknown (snapshots written by
+     * older versions of the plugin). The history merge only combines
+     * snapshots of the same project.
+     */
+    public String getProject() {
+        return project;
+    }
+
+    /**
+     * The tools that actually produced a report file in the recorded build,
+     * or {@code null} when unknown (snapshots written by older versions of
+     * the plugin). A tool that is absent from this set did not run, so its
+     * count is not a measurement — the trend charts draw a gap for it
+     * instead of dipping to zero.
+     */
+    public Set<Tool> getReportedTools() {
+        return reportedTools;
+    }
+
+    /**
+     * Whether the given tool produced a report file in the recorded build.
+     * Snapshots without a reported-tool set (legacy files) claim every tool,
+     * which keeps their charts unchanged.
+     */
+    public boolean reported(Tool tool) {
+        return reportedTools == null || reportedTools.contains(tool);
     }
 
     /**

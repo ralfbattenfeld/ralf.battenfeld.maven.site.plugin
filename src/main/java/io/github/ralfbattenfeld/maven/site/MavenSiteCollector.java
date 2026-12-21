@@ -5,9 +5,12 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import org.apache.maven.model.Model;
 import org.apache.maven.model.Reporting;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -17,7 +20,9 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
 
 import io.github.ralfbattenfeld.maven.site.history.FindingsHistory;
+import io.github.ralfbattenfeld.maven.site.history.HistoryMergePolicy;
 import io.github.ralfbattenfeld.maven.site.model.Finding;
+import io.github.ralfbattenfeld.maven.site.model.ProjectDetails;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
 import io.github.ralfbattenfeld.maven.site.model.Tool;
 import io.github.ralfbattenfeld.maven.site.model.ToolFindings;
@@ -40,9 +45,10 @@ import io.github.ralfbattenfeld.maven.site.render.ModernSiteRenderer;
  * Collects the findings produced by the common project reports — PMD, SpotBugs,
  * Checkstyle, Error Prone, Surefire, CPD, japicmp, RAT, JaCoCo, Taglist and Versions — across every module of
  * the current reactor and renders them into a single, modern, self-contained HTML
- * dashboard. Every run also appends a snapshot of the counts to a persistent
+ * dashboard. Every run also merges a snapshot of the counts into a persistent
  * history file (outside {@code target/}), which the dashboard uses to draw
- * trend charts.
+ * trend charts — under the controlled merge rules of {@code HistoryMergePolicy}
+ * and the {@code historyMode} parameter.
  *
  * <p>The mojo walks the reactor, looks for the dedicated report file each tool writes
  * (for example {@code target/pmd.xml}, {@code target/spotbugsXml.xml} or
@@ -169,10 +175,37 @@ public class MavenSiteCollector extends AbstractMojo {
 
     /**
      * Number of most recent snapshots kept in the history file; older ones are
-     * dropped. Zero or a negative value keeps all snapshots.
+     * dropped — release snapshots (non-{@code -SNAPSHOT} versions) are always
+     * kept on top of that window. Zero or a negative value keeps all snapshots.
      */
     @Parameter
     private int historyRetention = 200;
+
+    /**
+     * Controls whether and how the current build writes into the history file:
+     * <ul>
+     *   <li>{@code append} (default) — merge the snapshot into the history
+     *   after the {@link HistoryMergePolicy} checks;</li>
+     *   <li>{@code release-only} — only append snapshots of release builds
+     *   (non-{@code -SNAPSHOT} versions), keeping a clean release timeline;</li>
+     *   <li>{@code read-only} — render the trend charts from the stored
+     *   snapshots but never modify the file (safe for exploratory runs);</li>
+     *   <li>{@code off} — skip the history entirely.</li>
+     * </ul>
+     * An unknown value falls back to {@code append} with a warning.
+     */
+    @Parameter
+    private String historyMode = "append";
+
+    /**
+     * Sanity guard on the merge result: when greater than zero, the collector
+     * warns if the total number of findings changes by more than this percentage
+     * compared to the newest stored snapshot — this catches a broken parser or a
+     * partial build before the jump enters the committed trend. Zero or a
+     * negative value disables the check.
+     */
+    @Parameter
+    private int historyMaxDeltaPercent = 0;
 
     @Override
     public void execute() throws MojoExecutionException {
@@ -188,6 +221,10 @@ public class MavenSiteCollector extends AbstractMojo {
         }
 
         int modulesWithReports = 0;
+        // Tools that actually produced a report file somewhere in the reactor.
+        // A tool absent from this set did not run, so its zero count is not a
+        // measurement — the snapshot records this to keep the trend honest.
+        Set<Tool> reportedTools = EnumSet.noneOf(Tool.class);
         for (MavenProject module : reactorProjects) {
             File buildDirectory = buildDirectory(module);
             if (buildDirectory == null || !buildDirectory.isDirectory()) {
@@ -200,6 +237,7 @@ public class MavenSiteCollector extends AbstractMojo {
                     continue;
                 }
                 moduleContributed = true;
+                reportedTools.add(entry.getKey());
                 try {
                     List<Finding> findings = entry.getValue().parse(reportFile, module);
                     results.get(entry.getKey()).addAll(findings);
@@ -218,11 +256,12 @@ public class MavenSiteCollector extends AbstractMojo {
         File targetDirectory = resolveOutputDirectory();
         String resolvedTitle = resolveTitle();
         List<ToolFindings> ordered = java.util.Arrays.stream(Tool.values()).map(results::get).toList();
-        List<Snapshot> history = updateHistory(results, reactorProjects.size());
+        List<Snapshot> history = updateHistory(results, reactorProjects.size(), reportedTools);
+        ProjectDetails details = extractProjectDetails();
 
         try {
             File rendered = new ModernSiteRenderer().render(targetDirectory, outputName, resolvedTitle, ordered,
-                    history);
+                    history, details);
             getLog().info("Wrote findings dashboard to " + rendered);
         } catch (IOException e) {
             throw new MojoExecutionException("Failed to render the findings dashboard", e);
@@ -237,23 +276,163 @@ public class MavenSiteCollector extends AbstractMojo {
     }
 
     /**
-     * Loads the previous history, appends the snapshot of the current build,
-     * trims it to the configured retention and saves it back. Returns the
+     * Extracts the root POM details (modules, team, licenses, SCM, issue
+     * management, CI management, mailing lists, distribution management) from
+     * the build-start project's model, so the dashboard can present them as a
+     * menu of project detail views.
+     */
+    private ProjectDetails extractProjectDetails() {
+        Model model = project.getModel();
+        if (model == null) {
+            return null;
+        }
+        return new ProjectDetails(
+                safeList(model.getModules()),
+                toDevelopers(model.getDevelopers()),
+                toContributors(model.getContributors()),
+                toLicenses(model.getLicenses()),
+                model.getScm() == null ? null
+                        : new ProjectDetails.Scm(model.getScm().getConnection(),
+                                model.getScm().getDeveloperConnection(), model.getScm().getTag()),
+                model.getIssueManagement() == null ? null
+                        : new ProjectDetails.IssueManagement(model.getIssueManagement().getSystem(),
+                                model.getIssueManagement().getUrl()),
+                model.getCiManagement() == null ? null
+                        : new ProjectDetails.CiManagement(model.getCiManagement().getSystem(),
+                                model.getCiManagement().getUrl()),
+                toMailingLists(model.getMailingLists()),
+                toDistributionManagement(model.getDistributionManagement()));
+    }
+
+    private static <T> List<T> safeList(List<T> source) {
+        return source == null ? List.of() : List.copyOf(source);
+    }
+
+    private static List<ProjectDetails.Developer> toDevelopers(List<org.apache.maven.model.Developer> source) {
+        return safeList(source).stream()
+                .map(developer -> new ProjectDetails.Developer(developer.getId(), developer.getName(),
+                        developer.getEmail(), developer.getUrl(), developer.getOrganization(),
+                        developer.getRoles() == null ? null : String.join(", ", developer.getRoles()),
+                        developer.getTimezone()))
+                .toList();
+    }
+
+    private static List<ProjectDetails.Developer> toContributors(List<org.apache.maven.model.Contributor> source) {
+        return safeList(source).stream()
+                .map(contributor -> new ProjectDetails.Developer(null, contributor.getName(),
+                        contributor.getEmail(), contributor.getUrl(), contributor.getOrganization(), null, null))
+                .toList();
+    }
+
+    private static List<ProjectDetails.License> toLicenses(List<org.apache.maven.model.License> source) {
+        return safeList(source).stream()
+                .map(license -> new ProjectDetails.License(license.getName(), license.getUrl(),
+                        license.getDistribution(), license.getComments()))
+                .toList();
+    }
+
+    private static List<ProjectDetails.MailingList> toMailingLists(List<org.apache.maven.model.MailingList> source) {
+        return safeList(source).stream()
+                .map(list -> new ProjectDetails.MailingList(list.getName(), list.getSubscribe(),
+                        list.getUnsubscribe(), list.getPost(), list.getArchive()))
+                .toList();
+    }
+
+    private static ProjectDetails.DistributionManagement toDistributionManagement(
+            org.apache.maven.model.DistributionManagement source) {
+        if (source == null) {
+            return null;
+        }
+        return new ProjectDetails.DistributionManagement(
+                toRepositories(source.getRepository()),
+                toRepositories(source.getSnapshotRepository()),
+                source.getSite() == null ? null : source.getSite().getUrl());
+    }
+
+    private static List<ProjectDetails.Repository> toRepositories(
+            org.apache.maven.model.Repository source) {
+        if (source == null) {
+            return List.of();
+        }
+        return List.of(new ProjectDetails.Repository(source.getId(), source.getName(), source.getUrl()));
+    }
+
+    /**
+     * Merges the snapshot of the current build into the persisted history
+     * under the {@link HistoryMergePolicy} rules: dedup against repeated runs,
+     * a scope check on the project coordinates, invariant validation and an
+     * optional delta guard, then an in-order insert trimmed to the retention
+     * (keeping release snapshots) and an atomic save. Depending on the
+     * {@code historyMode} the file is appended to, only written for release
+     * builds, never touched (read-only) or skipped (off). Returns the
      * snapshots to render as trend charts; a broken or unwritable history file
      * only produces a warning, never fails the build.
      */
-    private List<Snapshot> updateHistory(Map<Tool, ToolFindings> results, int modulesScanned) {
+    private List<Snapshot> updateHistory(Map<Tool, ToolFindings> results, int modulesScanned,
+            Set<Tool> reportedTools) {
+        String mode = resolveHistoryMode();
+        if ("off".equals(mode)) {
+            getLog().info("Findings history is disabled (historyMode=off).");
+            return List.of();
+        }
+
         File historyFile = resolveHistoryFile();
         FindingsHistory history;
         try {
             history = FindingsHistory.load(historyFile);
         } catch (IOException | RuntimeException e) {
-            getLog().warn("Could not read the findings history " + historyFile + ": " + e.getMessage()
-                    + " — starting a new history, the file will be overwritten.");
+            getLog().warn("Could not read the findings history " + historyFile + ": " + e.getMessage());
+            if (historyFile.isFile()) {
+                try {
+                    File backup = FindingsHistory.backup(historyFile);
+                    getLog().warn("The unreadable history was kept for recovery at " + backup);
+                } catch (IOException backupFailure) {
+                    getLog().warn("Could not back up the unreadable history: " + backupFailure.getMessage());
+                }
+            }
+            getLog().warn("Starting a new history.");
             history = new FindingsHistory();
         }
-        history.append(currentSnapshot(results, modulesScanned));
-        history.trimTo(historyRetention);
+
+        Snapshot snapshot = currentSnapshot(results, modulesScanned, reportedTools);
+        if ("read-only".equals(mode)) {
+            getLog().info("Findings history mode is read-only — " + history.size()
+                    + " stored snapshot(s) rendered, the file was not modified.");
+            return history.getSnapshots();
+        }
+
+        String currentProject = HistoryMergePolicy.coordinates(project.getGroupId(), project.getArtifactId());
+        String mismatch = new HistoryMergePolicy().scopeMismatch(history.getSnapshots(), currentProject);
+        if (mismatch != null) {
+            getLog().warn("The findings history " + historyFile + " belongs to project " + mismatch
+                    + ", not " + currentProject + " — leaving it untouched.");
+            return history.getSnapshots();
+        }
+
+        if ("release-only".equals(mode) && !snapshot.isRelease()) {
+            getLog().info("Version " + snapshot.getVersion() + " is not a release build — "
+                    + "the findings history was left untouched (historyMode=release-only).");
+            return history.getSnapshots();
+        }
+
+        HistoryMergePolicy policy = new HistoryMergePolicy();
+        Snapshot newest = HistoryMergePolicy.newest(history.getSnapshots());
+        if (policy.isDuplicate(snapshot, newest)) {
+            getLog().info("The current build repeats the newest stored snapshot — "
+                    + "the findings history was not changed.");
+            return history.getSnapshots();
+        }
+
+        List<String> violations = policy.violations(snapshot);
+        if (!violations.isEmpty()) {
+            getLog().warn("The current snapshot violates the history invariants and was not stored: "
+                    + String.join("; ", violations));
+            return history.getSnapshots();
+        }
+
+        checkDelta(snapshot, newest);
+        history.insert(snapshot);
+        history.trimKeepingReleases(historyRetention);
         try {
             history.save(historyFile);
             getLog().info("Updated the findings history " + historyFile
@@ -264,12 +443,52 @@ public class MavenSiteCollector extends AbstractMojo {
         return history.getSnapshots();
     }
 
-    private Snapshot currentSnapshot(Map<Tool, ToolFindings> results, int modulesScanned) {
+    /**
+     * Warns when the total number of findings jumps by more than
+     * {@code historyMaxDeltaPercent} percent versus the newest stored snapshot
+     * — the classic sign of a broken parser or a partial build.
+     */
+    private void checkDelta(Snapshot snapshot, Snapshot newest) {
+        if (historyMaxDeltaPercent <= 0 || newest == null) {
+            return;
+        }
+        int previous = newest.getTools().values().stream().mapToInt(Snapshot.ToolStats::getTotal).sum();
+        int current = snapshot.getTools().values().stream().mapToInt(Snapshot.ToolStats::getTotal).sum();
+        if (previous == 0) {
+            if (current > 0) {
+                getLog().warn("The findings total jumped from 0 to " + current
+                        + " compared to the previous snapshot — please verify that all analysis tools ran.");
+            }
+            return;
+        }
+        int changePercent = Math.abs(current - previous) * 100 / previous;
+        if (changePercent > historyMaxDeltaPercent) {
+            getLog().warn("The findings total changed from " + previous + " to " + current + " (" + changePercent
+                    + "%), more than the configured historyMaxDeltaPercent of " + historyMaxDeltaPercent
+                    + "% — please verify that all analysis tools ran before committing the history.");
+        }
+    }
+
+    private String resolveHistoryMode() {
+        if (historyMode == null || historyMode.isBlank()) {
+            return "append";
+        }
+        String mode = historyMode.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!List.of("append", "release-only", "read-only", "off").contains(mode)) {
+            getLog().warn("Unknown historyMode '" + historyMode + "' — falling back to 'append'.");
+            return "append";
+        }
+        return mode;
+    }
+
+    private Snapshot currentSnapshot(Map<Tool, ToolFindings> results, int modulesScanned, Set<Tool> reportedTools) {
         Map<Tool, Snapshot.ToolStats> stats = new EnumMap<>(Tool.class);
         results.forEach((tool, findings) -> stats.put(tool, Snapshot.ToolStats.of(findings)));
         String version = project.getVersion();
         boolean release = version != null && !version.toLowerCase(java.util.Locale.ROOT).endsWith("-snapshot");
-        return new Snapshot(Instant.now().truncatedTo(ChronoUnit.SECONDS), version, release, modulesScanned, stats);
+        String coordinates = HistoryMergePolicy.coordinates(project.getGroupId(), project.getArtifactId());
+        return new Snapshot(Instant.now().truncatedTo(ChronoUnit.SECONDS), version, release, modulesScanned, stats,
+                coordinates, reportedTools);
     }
 
     private File resolveHistoryFile() {

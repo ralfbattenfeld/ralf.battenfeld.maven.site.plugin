@@ -2,11 +2,13 @@ package io.github.ralfbattenfeld.maven.site.history;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 
@@ -50,6 +52,49 @@ class SnapshotJsonTest {
         List<Snapshot> parsed = SnapshotJson.read(SnapshotJson.write(List.of(snapshot)));
         assertEquals("1.0 \"beta\"\\rc", parsed.get(0).getVersion());
         assertFalse(parsed.get(0).isRelease());
+    }
+
+    @Test
+    void roundTripsProjectAndReportedTools() {
+        Map<Tool, Snapshot.ToolStats> tools = new EnumMap<>(Tool.class);
+        tools.put(Tool.SPOTBUGS, new Snapshot.ToolStats(3, Map.of(Severity.HIGH, 3)));
+        // SpotBugs reported with findings, CPD reported clean, PMD not run.
+        Snapshot snapshot = new Snapshot(Instant.parse("2026-12-20T11:00:00Z"), "1.0", false, 2, tools,
+                "org.apache:commons-io", EnumSet.of(Tool.SPOTBUGS, Tool.CPD));
+
+        String json = SnapshotJson.write(List.of(snapshot));
+        assertTrue(json.contains("\"project\":\"org.apache:commons-io\""));
+        assertTrue(json.contains("\"reported\":[\"SPOTBUGS\",\"CPD\"]"));
+
+        Snapshot restored = SnapshotJson.read(json).get(0);
+        assertEquals("org.apache:commons-io", restored.getProject());
+        assertEquals(EnumSet.of(Tool.SPOTBUGS, Tool.CPD), restored.getReportedTools());
+        assertTrue(restored.reported(Tool.SPOTBUGS));
+        assertTrue(restored.reported(Tool.CPD), "a clean report file was produced");
+        assertFalse(restored.reported(Tool.PMD), "PMD did not run in that build");
+    }
+
+    @Test
+    void legacySnapshotsWithoutProjectAndReportedToolsKeepWorking() {
+        String json = """
+                [{"timestamp":"2026-12-20T11:00:00Z","version":"1.0","release":false,"modules":1,
+                  "tools":{"SPOTBUGS":{"total":2}}}]
+                """;
+        Snapshot restored = SnapshotJson.read(json).get(0);
+        assertNull(restored.getProject());
+        assertNull(restored.getReportedTools());
+        assertTrue(restored.reported(Tool.SPOTBUGS), "legacy snapshots claim every tool");
+        assertTrue(restored.reported(Tool.RAT));
+    }
+
+    @Test
+    void ignoresUnknownReportedToolNames() {
+        String json = """
+                [{"timestamp":"2026-12-20T11:00:00Z","version":"1.0","release":false,"modules":1,
+                  "reported":["SPOTBUGS","FINDBUGS"],"tools":{}}]
+                """;
+        Snapshot restored = SnapshotJson.read(json).get(0);
+        assertEquals(EnumSet.of(Tool.SPOTBUGS), restored.getReportedTools());
     }
 
     @Test
