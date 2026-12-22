@@ -1,4 +1,4 @@
-src/main/java/io/github/ralfbattenfeld/maven/site/model/ProjectDetails.javapackage io.github.ralfbattenfeld.maven.site.model;
+package io.github.ralfbattenfeld.maven.site.model;
 
 import java.util.List;
 
