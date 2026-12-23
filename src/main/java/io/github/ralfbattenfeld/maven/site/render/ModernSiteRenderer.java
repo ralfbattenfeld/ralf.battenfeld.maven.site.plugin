@@ -13,6 +13,7 @@ import java.util.Map;
 
 import io.github.ralfbattenfeld.maven.site.history.SnapshotJson;
 import io.github.ralfbattenfeld.maven.site.model.Finding;
+import io.github.ralfbattenfeld.maven.site.model.MenuLink;
 import io.github.ralfbattenfeld.maven.site.model.ProjectDetails;
 import io.github.ralfbattenfeld.maven.site.model.Severity;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
@@ -67,11 +68,22 @@ public class ModernSiteRenderer {
      */
     public File render(File outputDirectory, String outputName, String title, List<ToolFindings> toolFindings,
             List<Snapshot> history, ProjectDetails details) throws IOException {
+        return render(outputDirectory, outputName, title, toolFindings, history, details, null);
+    }
+
+    /**
+     * Renders the given findings with optional page customizations: the short
+     * description under the title, the project version shown statically in the
+     * header, and user-defined sidebar menu links; {@code options} may be
+     * {@code null} to keep the default look.
+     */
+    public File render(File outputDirectory, String outputName, String title, List<ToolFindings> toolFindings,
+            List<Snapshot> history, ProjectDetails details, PageOptions options) throws IOException {
         if (!outputDirectory.exists() && !outputDirectory.mkdirs()) {
             throw new IOException("Could not create output directory " + outputDirectory);
         }
         File target = new File(outputDirectory, outputName + ".html");
-        String html = buildHtml(title, toolFindings, history, details);
+        String html = buildHtml(title, toolFindings, history, details, options);
         try (Writer writer = Files.newBufferedWriter(target.toPath(), StandardCharsets.UTF_8)) {
             writer.write(html);
         }
@@ -79,20 +91,25 @@ public class ModernSiteRenderer {
     }
 
     private String buildHtml(String title, List<ToolFindings> toolFindings, List<Snapshot> history,
-            ProjectDetails details) {
+            ProjectDetails details, PageOptions options) {
         int total = toolFindings.stream().mapToInt(ToolFindings::getTotal).sum();
         Map<Severity, Integer> overall = new java.util.EnumMap<>(Severity.class);
         for (ToolFindings toolFindings1 : toolFindings) {
             toolFindings1.countBySeverity().forEach((severity, count) -> overall.merge(severity, count, Integer::sum));
         }
 
+        String description = options == null ? null : trimToNull(options.description());
+        String version = options == null ? null : trimToNull(options.version());
+        List<MenuLink> menuLinks = options == null || options.menuLinks() == null
+                ? List.of() : options.menuLinks();
+
         StringBuilder html = new StringBuilder(16 * 1024);
         appendDoctypeAndHead(html, title);
         appendThemeBootScript(html);
         appendStyles(html);
         html.append("<body>\n<div class=\"shell\">\n");
-        appendHeader(html, title, total, overall);
-        appendSidebarNav(html, toolFindings, details);
+        appendHeader(html, title, description, version, total, overall);
+        appendSidebarNav(html, toolFindings, details, menuLinks);
         html.append("<main class=\"main\">\n");
         appendOverviewView(html, toolFindings);
         appendTrendView(html, history);
@@ -121,16 +138,26 @@ public class ModernSiteRenderer {
     }
 
     /**
-     * Renders the page header: the title, a short description, the generation
-     * time and the severity total badges, followed by the global toolbar (the
-     * free-text search, the severity filter chips and the appearance selector)
-     * that filters whichever view the main part currently shows.
+     * Renders the page header: the title with the project version shown
+     * statically as a badge, the short description (or the default subtitle),
+     * the generation time and the severity total badges, followed by the global
+     * toolbar (the free-text search, the severity filter chips and the
+     * appearance selector) that filters whichever view the main part currently
+     * shows.
      */
-    private void appendHeader(StringBuilder html, String title, int total, Map<Severity, Integer> overall) {
+    private void appendHeader(StringBuilder html, String title, String description, String version, int total,
+            Map<Severity, Integer> overall) {
         html.append("<header class=\"page\">\n");
-        html.append("<h1>").append(escapeHtml(title)).append("</h1>\n");
-        html.append("<p class=\"subtitle\">Static analysis findings across all reactor modules &middot; generated ")
-                .append(LocalDateTime.now().format(TIMESTAMP_FORMAT)).append("</p>\n");
+        html.append("<h1>").append(escapeHtml(title));
+        if (version != null) {
+            html.append(" <span class=\"version-badge\" title=\"Project version\">v")
+                    .append(escapeHtml(version)).append("</span>");
+        }
+        html.append("</h1>\n");
+        html.append("<p class=\"subtitle\">")
+                .append(escapeHtml(description == null
+                        ? "Static analysis findings across all reactor modules" : description))
+                .append(" &middot; generated ").append(LocalDateTime.now().format(TIMESTAMP_FORMAT)).append("</p>\n");
         html.append("<div class=\"totals\">");
         html.append(totalBadge("Total", String.valueOf(total), "total"));
         for (Severity severity : Severity.values()) {
@@ -174,8 +201,11 @@ public class ModernSiteRenderer {
      * clicked — the router re-opens the group of the active view, so deep
      * links and search jumps always reveal the selected entry.
      */
-    private void appendSidebarNav(StringBuilder html, List<ToolFindings> toolFindings, ProjectDetails details) {
+    private void appendSidebarNav(StringBuilder html, List<ToolFindings> toolFindings, ProjectDetails details,
+            List<MenuLink> menuLinks) {
         html.append("<nav class=\"side-nav\" aria-label=\"Report sections\">\n<ul>\n");
+        int[] groupCounter = {0};
+        renderLinkGroups(html, menuLinks, "start", groupCounter);
         html.append("<li><a href=\"#view-overview\" data-view=\"view-overview\" class=\"active\"")
                 .append(" aria-current=\"page\">Overview</a></li>\n");
         html.append("<li><a href=\"#view-trends\" data-view=\"view-trends\">Findings trend</a></li>\n");
@@ -192,6 +222,7 @@ public class ModernSiteRenderer {
             }
             html.append("</ul>\n</li>\n");
         }
+        renderLinkGroups(html, menuLinks, "end", groupCounter);
         html.append("<li class=\"nav-group collapsed\" id=\"nav-group-tools\">\n");
         html.append("<button type=\"button\" class=\"nav-toggle\" aria-expanded=\"false\"")
                 .append(" aria-controls=\"nav-tools-list\">Tools")
@@ -206,6 +237,62 @@ public class ModernSiteRenderer {
         }
         html.append("</ul>\n</li>\n");
         html.append("</ul>\n</nav>\n");
+    }
+
+    /**
+     * Renders the user-defined menu links of one position ("start" or "end")
+     * as collapsible groups: links sharing a {@code group} (default "Links")
+     * are rendered together, in the order of their first occurrence. Links
+     * without an http(s) URL or without a label are skipped defensively — the
+     * collector already validates and warns about them.
+     */
+    private void renderLinkGroups(StringBuilder html, List<MenuLink> menuLinks, String position, int[] groupCounter) {
+        Map<String, List<MenuLink>> groups = new java.util.LinkedHashMap<>();
+        for (MenuLink link : menuLinks) {
+            if (link == null || !isRenderableMenuLink(link)) {
+                continue;
+            }
+            boolean atStart = "start".equalsIgnoreCase(nullSafe(link.getPosition()).trim());
+            if (!position.equals(atStart ? "start" : "end")) {
+                continue;
+            }
+            String group = nullSafe(link.getGroup()).trim();
+            groups.computeIfAbsent(group.isEmpty() ? "Links" : group, key -> new java.util.ArrayList<>()).add(link);
+        }
+        for (Map.Entry<String, List<MenuLink>> group : groups.entrySet()) {
+            String groupId = "nav-group-links-" + groupCounter[0]++;
+            html.append("<li class=\"nav-group collapsed\" id=\"").append(groupId).append("\">\n");
+            html.append("<button type=\"button\" class=\"nav-toggle\" aria-expanded=\"false\"")
+                    .append(" aria-controls=\"").append(groupId).append("-list\">")
+                    .append(escapeHtml(group.getKey()))
+                    .append(" <span class=\"chev\" aria-hidden=\"true\">&#9662;</span></button>\n");
+            html.append("<ul class=\"nav-group-list\" id=\"").append(groupId).append("-list\">\n");
+            for (MenuLink link : group.getValue()) {
+                appendMenuLink(html, link);
+            }
+            html.append("</ul>\n</li>\n");
+        }
+    }
+
+    private static boolean isRenderableMenuLink(MenuLink link) {
+        String url = nullSafe(link.getUrl()).trim();
+        return !nullSafe(link.getLabel()).trim().isEmpty()
+                && (url.startsWith("http://") || url.startsWith("https://"));
+    }
+
+    /**
+     * Renders one menu link as an external link opening in a new tab; the
+     * label and the optional icon are HTML-escaped.
+     */
+    private void appendMenuLink(StringBuilder html, MenuLink link) {
+        html.append("<li><a href=\"").append(escapeHtml(nullSafe(link.getUrl()).trim()))
+                .append("\" target=\"_blank\" rel=\"noopener\">");
+        String icon = nullSafe(link.getIcon()).trim();
+        if (!icon.isEmpty()) {
+            html.append("<span class=\"nav-icon\">").append(escapeHtml(icon)).append("</span>");
+        }
+        html.append(escapeHtml(nullSafe(link.getLabel()).trim()));
+        html.append("<span class=\"ext\" aria-hidden=\"true\">&#8599;</span></a></li>\n");
     }
 
     /**
@@ -746,6 +833,15 @@ public class ModernSiteRenderer {
         return value == null || value.isEmpty() ? fallback : value;
     }
 
+    /** Returns the trimmed value, or {@code null} when it is blank. */
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     /**
      * Escapes the five characters that are special in HTML text and attribute
      * content so that tool messages cannot break the generated markup.
@@ -815,6 +911,10 @@ public class ModernSiteRenderer {
             header.page{grid-area:header;padding:28px 0 18px;border-bottom:1px solid var(--border);margin-bottom:20px}
             header.page h1{margin:0 0 4px;font-size:1.9rem;letter-spacing:-.02em}
             .subtitle{margin:0 0 16px;color:var(--muted)}
+            /* The project version, shown statically next to the title. */
+            .version-badge{font-size:1rem;font-weight:600;color:var(--muted);background:var(--panel);
+              border:1px solid var(--border);border-radius:999px;padding:2px 12px;vertical-align:middle;
+              white-space:nowrap}
             .totals{display:flex;flex-wrap:wrap;gap:8px}
             .total-badge{display:inline-flex;align-items:baseline;gap:6px;background:var(--panel);
               border:1px solid var(--border);border-radius:999px;padding:6px 14px;box-shadow:var(--shadow);font-size:.9rem}
@@ -851,6 +951,11 @@ public class ModernSiteRenderer {
             .side-nav .nav-group.collapsed .nav-toggle .chev{transform:rotate(-90deg)}
             .side-nav .nav-group.collapsed .nav-group-list{display:none}
             .side-nav .count-badge{margin-left:auto}
+            /* User-defined menu links: external-link marker pushed to the right
+               edge, optional icon in front of the label. */
+            .side-nav a .ext{margin-left:auto;font-size:.72rem;color:var(--muted)}
+            .side-nav a.active .ext{color:#fff}
+            .side-nav .nav-icon{line-height:1}
             main.main{grid-area:main;min-width:0}
             /* Exactly one view is visible at a time; the router toggles .active. */
             .view{display:none}

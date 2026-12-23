@@ -118,6 +118,48 @@ expanded by clicking its header) with entries extracted directly from the root P
 Sections the root POM does not define stay in the menu but show a short
 "not defined" hint, so the menu is stable across projects.
 
+### Customizing the page
+
+The page can be customized through the plugin configuration:
+
+- **Description:** the short line under the title. Set it with the `description`
+  parameter; when unset it falls back to the root POM's `<description>`, and when
+  neither exists the generic default subtitle is used.
+- **Version:** the project version is shown statically as a badge next to the page
+  title (the version of the project the collector runs on).
+- **Menu links:** the `menuLinks` parameter adds links to the left menu. Links
+  sharing a `group` are rendered together as one collapsible group (default group
+  "Links"); `position` `start` places the group above the Overview entry, the
+  default `end` below the built-in menu groups. Links open in a new tab, only
+  `http(s)` URLs are rendered (anything else is skipped with a warning), and
+  labels/icons are HTML-escaped. An optional `icon` (an emoji or a letter) is
+  shown in front of the label — no icon-font dependency.
+
+```xml
+<configuration>
+  <description>A Java utility library for compression and file formats.</description>
+  <menuLinks>
+    <menuLink>
+      <label>Apache Software Foundation</label>
+      <url>https://www.apache.org/</url>
+      <group>External</group>
+    </menuLink>
+    <menuLink>
+      <label>Download</label>
+      <url>https://commons.apache.org/proper/commons-lang/download_lang.cgi</url>
+      <group>External</group>
+      <icon>⬇</icon>
+    </menuLink>
+  </menuLinks>
+</configuration>
+```
+
+- **Auto-derived project links:** when enabled (the default, switch off with
+  `<autoProjectLinks>false</autoProjectLinks>`), a **Project links** menu group is
+  derived from the root POM: the project website (`<url>`), source repository
+  (from the SCM connections), issue tracker, CI system and the first mailing list
+  with an `http(s)` URL — each shown only when the POM defines it.
+
 ### Appearance flavors
 
 The **Appearance** selector in the header switches between four flavors — **Light**,
@@ -192,6 +234,9 @@ All parameters are optional; the defaults match the tools' own output.
 | `outputDirectory`      | reporting output (`target/site`) | Directory the dashboard is written to.         |
 | `outputName`           | `index`                          | File name without the `.html` extension.                |
 | `title`                | `<project name> – Findings`      | Page title.                                             |
+| `description`          | root POM `<description>`         | Short description under the page title (default subtitle when unset). |
+| `menuLinks`            | (none)                           | Additional sidebar menu links (label, url, group, position, icon). |
+| `autoProjectLinks`     | `true`                           | Derive a "Project links" menu group from the root POM (website, SCM, issues, CI, mailing lists). |
 | `pmdFileName`          | `pmd.xml`                        | PMD report file name inside each module's build dir.    |
 | `spotBugsFileName`     | `spotbugsXml.xml`                | SpotBugs report file name (also tries `findbugsXml.xml`). |
 | `checkstyleFileName`   | `checkstyle-result.xml`          | Checkstyle report file name.                            |

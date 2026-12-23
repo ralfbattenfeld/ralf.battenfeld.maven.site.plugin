@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.github.ralfbattenfeld.maven.site.model.Finding;
+import io.github.ralfbattenfeld.maven.site.model.MenuLink;
 import io.github.ralfbattenfeld.maven.site.model.ProjectDetails;
 import io.github.ralfbattenfeld.maven.site.model.Severity;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
@@ -322,6 +323,72 @@ class ModernSiteRendererTest {
         // not, otherwise makePager would find controls that do not exist.
         assertEquals(1, countOccurrences(html, "class=\"pager\""));
         assertTrue(html.contains("<p class=\"empty\">No findings reported by SpotBugs.</p>"));
+    }
+
+    @Test
+    void rendersDescriptionVersionAndMenuLinks() throws Exception {
+        MenuLink apache = new MenuLink();
+        apache.setLabel("Apache Software Foundation");
+        apache.setUrl("https://www.apache.org/");
+        apache.setGroup("External");
+        MenuLink download = new MenuLink();
+        download.setLabel("Download");
+        download.setUrl("https://example.com/download");
+        download.setIcon("\uD83D\uDCE6");
+        MenuLink docs = new MenuLink();
+        docs.setLabel("Docs");
+        docs.setUrl("https://example.com/docs");
+        docs.setPosition("start");
+        MenuLink unsafe = new MenuLink();
+        unsafe.setLabel("Unsafe");
+        unsafe.setUrl("javascript:alert(1)");
+        MenuLink markedUp = new MenuLink();
+        markedUp.setLabel("<script>alert(1)</script>");
+        markedUp.setUrl("https://example.com/x");
+        PageOptions options = new PageOptions("A short project description.", "1.2.3",
+                List.of(apache, download, docs, unsafe, markedUp));
+
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Custom",
+                List.of(new ToolFindings(Tool.PMD)), List.of(), null, options);
+        String html = Files.readString(rendered.toPath());
+
+        // The description replaces the default subtitle, the version is shown
+        // statically as a badge next to the title.
+        assertTrue(html.contains("<p class=\"subtitle\">A short project description. &middot; generated "));
+        assertFalse(html.contains("Static analysis findings across all reactor modules"));
+        assertTrue(html.contains("class=\"version-badge\" title=\"Project version\">v1.2.3</span>"));
+
+        // Links of one group render together as a collapsible group with an
+        // external-link marker; the group label comes from the configuration.
+        assertTrue(html.contains(">External <span class=\"chev\""));
+        assertTrue(html.contains("href=\"https://www.apache.org/\" target=\"_blank\" rel=\"noopener\""));
+        assertTrue(html.contains("Apache Software Foundation"));
+        assertTrue(html.contains("class=\"nav-icon\">\uD83D\uDCE6</span>"));
+        assertTrue(html.contains("class=\"ext\""));
+
+        // Non-http(s) URLs are dropped defensively; labels are HTML-escaped.
+        assertFalse(html.contains("javascript:"), "non-http URLs must never be rendered");
+        assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+                "a label with markup must be escaped, not interpreted");
+
+        // A start-position link renders above the Overview entry; the default
+        // (end) links render below the built-in menu groups.
+        assertTrue(html.indexOf(">Docs<span") < html.indexOf(">Overview</a>"),
+                "start-position links must render above the Overview entry");
+        assertTrue(html.indexOf(">Apache Software Foundation") > html.indexOf(">Overview</a>"),
+                "end-position links must render below the built-in menu");
+    }
+
+    @Test
+    void keepsDefaultHeaderWithoutCustomization() throws Exception {
+        File rendered = new ModernSiteRenderer().render(tempDir.resolve("site").toFile(), "index", "Plain",
+                List.of(new ToolFindings(Tool.PMD)), List.of(), null, null);
+        String html = Files.readString(rendered.toPath());
+
+        assertTrue(html.contains("Static analysis findings across all reactor modules"),
+                "without options the default subtitle stays");
+        assertFalse(html.contains("title=\"Project version\""), "no version badge without a version");
+        assertFalse(html.contains("nav-group-links-"), "no menu link groups without links");
     }
 
     @Test

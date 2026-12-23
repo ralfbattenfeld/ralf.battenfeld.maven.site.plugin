@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
@@ -22,6 +23,7 @@ import org.apache.maven.project.MavenProject;
 import io.github.ralfbattenfeld.maven.site.history.FindingsHistory;
 import io.github.ralfbattenfeld.maven.site.history.HistoryMergePolicy;
 import io.github.ralfbattenfeld.maven.site.model.Finding;
+import io.github.ralfbattenfeld.maven.site.model.MenuLink;
 import io.github.ralfbattenfeld.maven.site.model.ProjectDetails;
 import io.github.ralfbattenfeld.maven.site.model.Snapshot;
 import io.github.ralfbattenfeld.maven.site.model.Tool;
@@ -40,6 +42,7 @@ import io.github.ralfbattenfeld.maven.site.parser.SurefireReportParser;
 import io.github.ralfbattenfeld.maven.site.parser.TaglistReportParser;
 import io.github.ralfbattenfeld.maven.site.parser.VersionsReportParser;
 import io.github.ralfbattenfeld.maven.site.render.ModernSiteRenderer;
+import io.github.ralfbattenfeld.maven.site.render.PageOptions;
 
 /**
  * Collects the findings produced by the common project reports — PMD, SpotBugs,
@@ -95,6 +98,32 @@ public class MavenSiteCollector extends AbstractMojo {
      */
     @Parameter
     private String title;
+
+    /**
+     * Optional short description shown under the page title. Defaults to the
+     * root project's {@code <description>}; when neither is set the generic
+     * default subtitle is used.
+     */
+    @Parameter
+    private String description;
+
+    /**
+     * Additional links shown in the sidebar menu. Links sharing a {@code group}
+     * (default "Links") are rendered together as one collapsible group; a
+     * {@code position} of {@code start} places the group above the Overview
+     * entry, the default {@code end} below the built-in menu groups. Only
+     * {@code http(s)} URLs are rendered; anything else is skipped with a warning.
+     */
+    @Parameter
+    private List<MenuLink> menuLinks;
+
+    /**
+     * Whether the sidebar gets a "Project links" group derived from the root
+     * POM: the project website, source repository, issue tracker, CI system and
+     * mailing lists — each shown only when the POM defines it.
+     */
+    @Parameter
+    private boolean autoProjectLinks = true;
 
     /** File name of the PMD report inside each module's build directory. */
     @Parameter
@@ -258,10 +287,11 @@ public class MavenSiteCollector extends AbstractMojo {
         List<ToolFindings> ordered = java.util.Arrays.stream(Tool.values()).map(results::get).toList();
         List<Snapshot> history = updateHistory(results, reactorProjects.size(), reportedTools);
         ProjectDetails details = extractProjectDetails();
+        PageOptions options = new PageOptions(resolveDescription(), project.getVersion(), resolveMenuLinks());
 
         try {
             File rendered = new ModernSiteRenderer().render(targetDirectory, outputName, resolvedTitle, ordered,
-                    history, details);
+                    history, details, options);
             getLog().info("Wrote findings dashboard to " + rendered);
         } catch (IOException e) {
             throw new MojoExecutionException("Failed to render the findings dashboard", e);
@@ -273,6 +303,129 @@ public class MavenSiteCollector extends AbstractMojo {
         for (Tool tool : Tool.values()) {
             getLog().info("  " + tool.getDisplayName() + ": " + results.get(tool).getTotal());
         }
+    }
+
+    /**
+     * Resolves the short page description: the configured {@code description}
+     * parameter, else the root project's {@code <description>}, else {@code null}
+     * so the renderer falls back to its default subtitle.
+     */
+    private String resolveDescription() {
+        if (description != null && !description.isBlank()) {
+            return description.trim();
+        }
+        String pomDescription = project.getDescription();
+        return pomDescription == null || pomDescription.isBlank() ? null : pomDescription.trim();
+    }
+
+    /**
+     * Builds the sidebar menu links: the auto-derived "Project links" (when
+     * enabled) followed by the configured {@code menuLinks}. Entries without a
+     * label or with a non-http(s) URL are skipped with a warning — they are
+     * never rendered into the page.
+     */
+    private List<MenuLink> resolveMenuLinks() {
+        List<MenuLink> links = new ArrayList<>();
+        if (autoProjectLinks) {
+            deriveProjectLinks(links);
+        }
+        if (menuLinks != null) {
+            for (MenuLink link : menuLinks) {
+                if (link == null) {
+                    continue;
+                }
+                String url = link.getUrl() == null ? "" : link.getUrl().trim();
+                if (link.getLabel() == null || link.getLabel().isBlank()) {
+                    getLog().warn("Skipping a menu link without a label: " + url);
+                    continue;
+                }
+                if (!isHttpUrl(url)) {
+                    getLog().warn("Skipping menu link '" + link.getLabel().trim() + "': only http(s) URLs are "
+                            + "allowed, but the URL is '" + url + "'.");
+                    continue;
+                }
+                links.add(link);
+            }
+        }
+        return List.copyOf(links);
+    }
+
+    /**
+     * Derives the "Project links" menu group from the root POM: website, source
+     * repository, issue tracker, CI system and the first mailing list with an
+     * http(s) URL. Each link is added only when the POM actually defines it.
+     */
+    private void deriveProjectLinks(List<MenuLink> links) {
+        Model model = project.getModel();
+        if (model == null) {
+            return;
+        }
+        addProjectLink(links, "Website", model.getUrl());
+        if (model.getScm() != null) {
+            addProjectLink(links, "Source repository", repositoryUrl(model.getScm().getDeveloperConnection(),
+                    model.getScm().getConnection()));
+        }
+        if (model.getIssueManagement() != null) {
+            addProjectLink(links, "Issue tracker", model.getIssueManagement().getUrl());
+        }
+        if (model.getCiManagement() != null) {
+            addProjectLink(links, "CI", model.getCiManagement().getUrl());
+        }
+        for (org.apache.maven.model.MailingList list : safeList(model.getMailingLists())) {
+            String url = firstHttpUrl(list.getArchive(), list.getSubscribe(), list.getUnsubscribe());
+            if (url != null) {
+                addProjectLink(links, "Mailing lists", url);
+                break;
+            }
+        }
+    }
+
+    private void addProjectLink(List<MenuLink> links, String label, String url) {
+        if (!isHttpUrl(url)) {
+            return;
+        }
+        MenuLink link = new MenuLink();
+        link.setLabel(label);
+        link.setUrl(url);
+        link.setGroup("Project links");
+        links.add(link);
+    }
+
+    /**
+     * Turns an SCM connection ({@code scm:git:https://...}, {@code git:https://...})
+     * into the plain http(s) URL it points at; {@code null} when no connection
+     * yields an http(s) URL.
+     */
+    private static String repositoryUrl(String... connections) {
+        for (String connection : connections) {
+            String url = connection == null ? "" : connection.trim();
+            if (url.startsWith("scm:")) {
+                url = url.substring(4);
+            }
+            // Strip the VCS scheme prefix (git:, svn:, svn+ssh:) — but keep
+            // the http(s) scheme of a bare URL untouched.
+            if (url.startsWith("git:") || url.startsWith("svn:") || url.startsWith("svn+ssh:")) {
+                url = url.substring(url.indexOf(':') + 1);
+            }
+            if (isHttpUrl(url)) {
+                return url;
+            }
+        }
+        return null;
+    }
+
+    /** Returns the first of the given values that is an http(s) URL. */
+    private static String firstHttpUrl(String... candidates) {
+        for (String candidate : candidates) {
+            if (isHttpUrl(candidate == null ? null : candidate.trim())) {
+                return candidate.trim();
+            }
+        }
+        return null;
+    }
+
+    private static boolean isHttpUrl(String value) {
+        return value != null && (value.startsWith("http://") || value.startsWith("https://"));
     }
 
     /**
