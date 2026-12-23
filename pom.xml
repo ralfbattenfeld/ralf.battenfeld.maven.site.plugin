@@ -4,7 +4,7 @@
 
   <groupId>io.github.ralfbattenfeld</groupId>
   <artifactId>maven-site-collector-plugin</artifactId>
-  <version>0.0.2-SNAPSHOT</version>
+  <version>0.0.2</version>
   <packaging>maven-plugin</packaging>
   <name>Ralf Battenfeld Maven Site Collector Plugin</name>
   <description>This project is about making the site generation modern and fast.</description>
@@ -94,7 +94,7 @@
     <connection>scm:git:https://github.com/ralfbattenfeld/ralf.battenfeld.maven.site.plugin.git</connection>
     <developerConnection>scm:git:git@github.com:ralfbattenfeld/ralf.battenfeld.maven.site.plugin.git</developerConnection>
     <url>https://github.com/ralfbattenfeld/ralf.battenfeld.maven.site.plugin</url>
-    <tag>HEAD</tag>
+    <tag>v0.0.2</tag>
   </scm>
 
   <profiles>
