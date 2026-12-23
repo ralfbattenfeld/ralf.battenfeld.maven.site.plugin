@@ -127,38 +127,73 @@ The page can be customized through the plugin configuration:
   neither exists the generic default subtitle is used.
 - **Version:** the project version is shown statically as a badge next to the page
   title (the version of the project the collector runs on).
-- **Menu links:** the `menuLinks` parameter adds links to the left menu. Links
-  sharing a `group` are rendered together as one collapsible group (default group
-  "Links"); `position` `start` places the group above the Overview entry, the
-  default `end` below the built-in menu groups. Links open in a new tab, only
-  `http(s)` URLs are rendered (anything else is skipped with a warning), and
-  labels/icons are HTML-escaped. An optional `icon` (an emoji or a letter) is
-  shown in front of the label — no icon-font dependency.
-
-```xml
-<configuration>
-  <description>A Java utility library for compression and file formats.</description>
-  <menuLinks>
-    <menuLink>
-      <label>Apache Software Foundation</label>
-      <url>https://www.apache.org/</url>
-      <group>External</group>
-    </menuLink>
-    <menuLink>
-      <label>Download</label>
-      <url>https://commons.apache.org/proper/commons-lang/download_lang.cgi</url>
-      <group>External</group>
-      <icon>⬇</icon>
-    </menuLink>
-  </menuLinks>
-</configuration>
-```
-
+- **Menu links:** the `menuLinks` parameter adds links to the left menu (details
+  below).
 - **Auto-derived project links:** when enabled (the default, switch off with
   `<autoProjectLinks>false</autoProjectLinks>`), a **Project links** menu group is
   derived from the root POM: the project website (`<url>`), source repository
-  (from the SCM connections), issue tracker, CI system and the first mailing list
-  with an `http(s)` URL — each shown only when the POM defines it.
+  (from the SCM connections, normalized to an `http(s)` URL), issue tracker, CI
+  system and the first mailing list with an `http(s)` URL — each shown only when
+  the POM defines it.
+
+#### Configuring menu links
+
+Menu links are configured through the `collect` goal's `menuLinks` parameter —
+a list of `menuLink` entries in the plugin configuration of the project's POM:
+
+```xml
+<plugin>
+  <groupId>io.github.ralfbattenfeld</groupId>
+  <artifactId>maven-site-collector-plugin</artifactId>
+  <executions>
+    <execution>
+      <id>collect-findings</id>
+      <phase>verify</phase>
+      <goals>
+        <goal>collect</goal>
+      </goals>
+      <configuration>
+        <menuLinks>
+          <menuLink>
+            <label>Apache Software Foundation</label>
+            <url>https://www.apache.org/</url>
+            <group>External</group>
+          </menuLink>
+          <menuLink>
+            <label>Download</label>
+            <url>https://commons.apache.org/proper/commons-lang/download_lang.cgi</url>
+            <group>External</group>
+            <icon>⬇</icon>
+          </menuLink>
+        </menuLinks>
+      </configuration>
+    </execution>
+  </executions>
+</plugin>
+```
+
+The per-link elements:
+
+| Element    | Required | Meaning                                                                                                                                       |
+|------------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `label`    | yes      | Visible text of the menu entry (HTML-escaped, so markup in it is harmless).                                                                    |
+| `url`      | yes      | Target URL — only `http://` and `https://` are rendered; anything else (e.g. `javascript:`) is skipped with a build warning.                   |
+| `group`    | no       | Sidebar group name; links sharing a group are rendered together as one collapsible group. Default: `Links`.                                    |
+| `position` | no       | `start` renders the group above the Overview entry, `end` (default) below the built-in menu groups (i.e. after "Project details").             |
+| `icon`     | no       | Optional small marker in front of the label — an emoji or a letter, no icon-font dependency needed.                                            |
+
+How they are rendered:
+
+- Each link group appears as a **collapsible sidebar group**, collapsed by default —
+  the same accordion behavior as "Tools" and "Project details".
+- Each entry is an external link: it opens in a **new tab**
+  (`target="_blank" rel="noopener"`), with a small external-link marker (↗) at
+  the right edge and the optional icon in front of the label.
+- Groups are ordered by first occurrence; links with the same `group` name stay
+  together regardless of where they appear in the list.
+- On mobile widths the entries show up in the horizontal chip bar automatically.
+- Since the parameters have no `-D` user-property bindings, menu links can only
+  be set via the POM `<configuration>`, not on the command line.
 
 ### Appearance flavors
 
