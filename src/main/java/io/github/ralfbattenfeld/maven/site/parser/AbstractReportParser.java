@@ -4,6 +4,11 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.List;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamException;
@@ -113,6 +118,45 @@ public abstract class AbstractReportParser implements ReportParser {
             }
         }
         return normalized;
+    }
+
+    /**
+     * Reads a plain-text report file as UTF-8, tolerating the encodings that
+     * tools on Windows may produce when capturing output: a UTF-8 byte order
+     * mark (written e.g. by PowerShell's {@code Out-File}/{@code Tee-Object})
+     * and UTF-16LE/UTF-16BE files (the default redirection encoding of Windows
+     * PowerShell 5.1) are detected by their BOM and decoded accordingly.
+     *
+     * @throws IOException if the file cannot be read
+     */
+    protected static String readText(File file) throws IOException {
+        byte[] bytes = Files.readAllBytes(file.toPath());
+        if (bytes.length >= 2
+                && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
+            return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
+        }
+        if (bytes.length >= 2
+                && (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF) {
+            return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE);
+        }
+        int offset = 0;
+        if (bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB
+                && (bytes[2] & 0xFF) == 0xBF) {
+            offset = 3;
+        }
+        return new String(bytes, offset, bytes.length - offset, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Reads the text of the given file (see {@link #readText(File)}) and splits
+     * it into lines, accepting CRLF, CR and LF line endings.
+     *
+     * @throws IOException if the file cannot be read
+     */
+    protected static List<String> readLines(File file) throws IOException {
+        String content = readText(file);
+        return content.isEmpty() ? List.of() : Arrays.asList(content.split("\\R"));
     }
 
     /**

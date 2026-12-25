@@ -140,7 +140,11 @@ public class MavenSiteCollector extends AbstractMojo {
     /**
      * File name of the Error Prone report inside each module's build directory. Error Prone
      * does not write a dedicated file by default, so this is only read when such a file has
-     * been produced; otherwise Error Prone is skipped.
+     * been produced; otherwise Error Prone is skipped. The repository ships
+     * {@code scripts/error-prone-capture.sh} (and its Windows port
+     * {@code scripts/error-prone-capture.ps1}), which run a build and write the
+     * diagnostics into this file per module. The parser also accepts raw captured Maven
+     * build logs, including Windows-style paths and CRLF line endings.
      */
     @Parameter
     private String errorProneFileName = "error-prone.xml";

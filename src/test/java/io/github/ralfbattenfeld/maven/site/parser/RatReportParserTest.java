@@ -3,6 +3,7 @@ package io.github.ralfbattenfeld.maven.site.parser;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -64,6 +65,35 @@ class RatReportParserTest {
         assertEquals(Severity.MEDIUM, unknown.getSeverity());
         assertEquals("unknown-license", unknown.getRule());
         assertEquals("/mystery.bin", unknown.getFile());
+    }
+
+    @Test
+    void parsesWindowsCapturesWithCrlfAndBom() throws Exception {
+        // A report captured on Windows may use CRLF line endings and carry a
+        // UTF-8 BOM (Out-File/Tee-Object) or be UTF-16LE encoded; all variants
+        // must yield the same findings as the plain UTF-8/LF original.
+        String content = "Summary\n-------\n  Unapproved:           1\n\n"
+                + "Detail\n------\n\n"
+                + "  /pom.xml\n"
+                + "  S         text/x-pom\n"
+                + "  !/src/main/resources/legacy.txt\n"
+                + "  S         text/plain\n";
+
+        Path crlfBom = tempDir.resolve("rat-crlf-bom.txt");
+        Files.write(crlfBom,
+                ("\uFEFF" + content.replace("\n", "\r\n")).getBytes(StandardCharsets.UTF_8));
+
+        Path utf16 = tempDir.resolve("rat-utf16.txt");
+        Files.write(utf16, ("\uFEFF" + content).getBytes(StandardCharsets.UTF_16LE));
+
+        MavenProject project = ParserTestSupport.project(tempDir, "rat-module");
+
+        for (Path report : List.of(crlfBom, utf16)) {
+            List<Finding> findings = new RatReportParser().parse(report.toFile(), project);
+            assertEquals(1, findings.size(), "unexpected finding count for " + report);
+            assertEquals(Severity.HIGH, findings.get(0).getSeverity());
+            assertEquals("/src/main/resources/legacy.txt", findings.get(0).getFile());
+        }
     }
 
     @Test

@@ -2,8 +2,6 @@ package io.github.ralfbattenfeld.maven.site.parser;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -64,7 +62,7 @@ public class VersionsReportParser extends AbstractReportParser {
 
         List<String> lines;
         try {
-            lines = Files.readAllLines(reportFile.toPath(), StandardCharsets.UTF_8);
+            lines = readLines(reportFile);
         } catch (IOException e) {
             throw new ReportParseException("Failed to read versions report " + reportFile, e);
         }

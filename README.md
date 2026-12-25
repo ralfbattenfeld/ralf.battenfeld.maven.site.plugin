@@ -34,7 +34,7 @@ each tool writes, parses it, and aggregates the results per tool:
 | PMD         | `target/pmd.xml`               | PMD XML (`<file>` / `<violation>`)                       |
 | SpotBugs    | `target/spotbugsXml.xml`       | SpotBugs XML (`<BugInstance>`)                           |
 | Checkstyle  | `target/checkstyle-result.xml` | Checkstyle XML (`<file>` / `<error>`)                    |
-| Error Prone | `target/error-prone.xml`       | Simple XML or plain-text `javac` diagnostics *           |
+| Error Prone | `target/error-prone.xml`       | Simple XML, plain-text `javac` or captured build log *   |
 | Surefire    | `target/surefire-reports/`     | Surefire XML, one `TEST-*.xml` per test class **         |
 | CPD         | `target/cpd.xml`               | CPD XML (`<duplication>` / `<error>`)                    |
 | japicmp     | `target/japicmp/japicmp.xml`   | japicmp XML (`<compatibilityChange>`)                    |
@@ -47,11 +47,11 @@ each tool writes, parses it, and aggregates the results per tool:
 file inside `target/surefire-reports`. Only **failed**, **errored** and **skipped** test
 cases become findings, so a green test run is reported as clean.
 
-\* **Error Prone caveat:** unlike the other three, Error Prone is a `javac` plugin and does
-**not** write a dedicated report file by default — its diagnostics go to the compiler
-output. The collector therefore only reads Error Prone findings when a file has actually
-been produced (see the `errorProneFileName` parameter); otherwise Error Prone is skipped and
-shown as "clean".
+\* **Error Prone caveat:** Error Prone is a `javac` plugin and does **not** write a
+dedicated report file by default — its diagnostics go to the compiler output. The collector
+therefore only reads Error Prone findings when a file has actually been produced; otherwise
+Error Prone is skipped and shown as "clean". This repository ships a ready-made capture
+script that produces that file — see *Collecting Error Prone findings* below.
 
 \*\*\* **JaCoCo:** the `report` goal of `jacoco-maven-plugin` writes the coverage XML into
 the reporting output directory. Every class that is not fully covered becomes one finding
@@ -63,6 +63,74 @@ console by default. Produce the file once with e.g.
 `mvn versions:display-dependency-updates versions:display-plugin-updates -Dversions.outputFile=target/versions.txt`
 and the collector will pick it up; dependency/plugin/parent updates are Medium, entries
 that require a newer Maven are Info. Without such a file Versions is skipped.
+
+### Collecting Error Prone findings
+
+Error Prone runs inside `javac`, so its diagnostics normally only appear in the build log.
+The repository ships ready-made capture scripts — **`scripts/error-prone-capture.sh`**
+(Linux/macOS, also runnable on Windows via Git Bash or WSL) and
+**`scripts/error-prone-capture.ps1`** (Windows PowerShell 5.1+ / PowerShell 7) — which
+close that gap: they run a Maven build, extract the Error Prone / javac diagnostics from
+the captured log, group them per reactor module and write `<module>/target/error-prone.xml`
+— the file the collector reads by default.
+
+```bash
+# Linux / macOS / Git Bash / WSL — from the root of the (multi-module) reactor:
+scripts/error-prone-capture.sh                   # runs `mvn compile`
+scripts/error-prone-capture.sh test-compile      # or any Maven goals/args
+scripts/error-prone-capture.sh --log build.log   # convert an existing build log
+```
+
+```powershell
+# Windows PowerShell / PowerShell 7 — from the root of the reactor:
+.\scripts\error-prone-capture.ps1                     # runs `mvn compile`
+.\scripts\error-prone-capture.ps1 test-compile        # or any Maven goals/args
+.\scripts\error-prone-capture.ps1 -Log build.log      # convert an existing build log
+# Maven args starting with a dash need the end-of-parameters token:
+.\scripts\error-prone-capture.ps1 --% compile -DskipTests
+```
+
+Afterwards collect as usual — the default file name already matches:
+
+```bash
+mvn io.github.ralfbattenfeld:maven-site-collector-plugin:<version>:collect
+```
+
+What the scripts do (the `.sh` and `.ps1` variants behave identically):
+
+- Recognizes both the `maven-compiler-plugin` log format
+  (`[WARNING] /abs/path/Foo.java:[9,19] [MissingOverride] message`) and the plain
+  `javac` format (`/abs/path/Foo.java:9: error: [MissingOverride] message`); lines that
+  match neither are ignored. Maven prints every compilation error twice (compilation
+  section and failure summary) — duplicates are removed. Windows-style paths
+  (`C:\...\Foo.java`) are accepted and normalized.
+- Attributes each diagnostic to the module whose directory is the longest prefix of the
+  reported absolute path, so findings land in the right module's `target/` even in
+  multi-module reactors.
+- Maps the log level to the severity (`[ERROR]` → High, `[WARNING]` → Medium,
+  `[INFO]` → Low), removes stale `error-prone.xml` files from previous capture runs and
+  keeps the captured build log at `target/error-prone-build.log`.
+- Does not abort on a failing build — failing builds are exactly where Error Prone ERROR
+  diagnostics are most important; the build's exit status is only reported.
+
+The collector's Error Prone parser additionally understands **raw captured build logs on
+their own**: a log file (with `[ERROR]`/`[WARNING]` prefixes, ANSI colors and even
+Windows-style paths) can be pointed at via `errorProneFileName` without any conversion —
+the scripts just make the per-module placement and cleanup convenient.
+
+### Windows support
+
+The plugin itself is pure Java and runs natively wherever Maven runs, including Windows:
+the `collect` goal, all report parsers, the history file and the generated dashboard use
+`java.io`/`java.nio` file APIs and platform-independent path handling. The only
+OS-specific piece is the Error Prone capture script, for which a PowerShell port
+(`scripts/error-prone-capture.ps1`) is shipped next to the bash script.
+
+Plain-text report files captured on Windows are read tolerantly: CRLF line endings, a
+UTF-8 byte order mark (as written by PowerShell's `Out-File`/`Tee-Object`) and
+UTF-16LE/UTF-16BE files (the default redirection encoding of Windows PowerShell 5.1)
+are detected and decoded automatically, so captured logs and `rat.txt`/`versions.txt`
+reports work regardless of how they were captured.
 
 ### Which classic project reports are covered
 
@@ -275,7 +343,7 @@ All parameters are optional; the defaults match the tools' own output.
 | `pmdFileName`          | `pmd.xml`                        | PMD report file name inside each module's build dir.    |
 | `spotBugsFileName`     | `spotbugsXml.xml`                | SpotBugs report file name (also tries `findbugsXml.xml`). |
 | `checkstyleFileName`   | `checkstyle-result.xml`          | Checkstyle report file name.                            |
-| `errorProneFileName`   | `error-prone.xml`                | Error Prone report file name (read only if it exists).  |
+| `errorProneFileName`   | `error-prone.xml`                | Error Prone report file name (read only if it exists — see *Collecting Error Prone findings*). |
 | `surefireReportDirName`| `surefire-reports`               | Surefire reports directory inside each module's build dir. |
 | `cpdFileName`          | `cpd.xml`                        | PMD Copy-Paste Detector report file name.               |
 | `japicmpFileName`      | `japicmp/japicmp.xml`            | japicmp report file name, relative to the build dir.    |
